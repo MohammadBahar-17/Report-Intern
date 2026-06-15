@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 import streamlit as st
 from openpyxl import load_workbook
@@ -19,6 +21,31 @@ def is_method(value: object, expected: str) -> bool:
 
 def is_effectively_empty(value: object) -> bool:
     return value is None or value == ""
+
+
+def google_sheets_export_url(sheet_url: str) -> str:
+    parsed_url = urlparse(sheet_url.strip())
+    if "docs.google.com" not in parsed_url.netloc:
+        return sheet_url
+
+    path_parts = [part for part in parsed_url.path.split("/") if part]
+    if "spreadsheets" not in path_parts or "d" not in path_parts:
+        return sheet_url
+
+    try:
+        sheet_id = path_parts[path_parts.index("d") + 1]
+    except (ValueError, IndexError):
+        return sheet_url
+
+    gid = parse_qs(parsed_url.query).get("gid", ["0"])[0]
+    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx&gid={gid}"
+
+
+def load_workbook_from_url(sheet_url: str) -> bytes:
+    export_url = google_sheets_export_url(sheet_url)
+    request = Request(export_url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(request) as response:
+        return response.read()
 
 
 def build_report(workbook_bytes: bytes) -> dict[str, int]:
@@ -71,13 +98,33 @@ st.markdown(
 st.markdown('<div class="title">Intern Excel Report</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Upload an Excel file and get the report instantly.</div>', unsafe_allow_html=True)
 
-uploaded_file = st.file_uploader("Choose an Excel file", type=["xlsx", "xlsm"])
+input_mode = st.radio("Choose input method", ["Upload file", "Use link"], horizontal=True)
 
-if uploaded_file is None:
-    st.info("Upload the Excel file to see the report.")
+workbook_bytes: bytes | None = None
+
+if input_mode == "Upload file":
+    uploaded_file = st.file_uploader("Choose an Excel file", type=["xlsx", "xlsm"])
+    if uploaded_file is not None:
+        workbook_bytes = uploaded_file.getvalue()
+else:
+    with st.form("sheet_link_form"):
+        sheet_url = st.text_input(
+            "Paste an Excel or Google Sheets link",
+            placeholder="https://docs.google.com/spreadsheets/d/.../edit?gid=0#gid=0",
+        )
+        submitted = st.form_submit_button("Load link")
+
+    if submitted and sheet_url.strip():
+        try:
+            workbook_bytes = load_workbook_from_url(sheet_url)
+        except Exception as exc:
+            st.error(f"Could not load the link: {exc}")
+
+if workbook_bytes is None:
+    st.info("Upload the Excel file or paste a shareable link to see the report.")
 else:
     try:
-        report = build_report(uploaded_file.getvalue())
+        report = build_report(workbook_bytes)
     except Exception as exc:
         st.error(str(exc))
     else:
